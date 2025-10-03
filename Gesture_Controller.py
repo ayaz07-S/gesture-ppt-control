@@ -9,31 +9,36 @@ class GestureController:
         self.detector = hand_detector()
         
         # Swipe detection parameters
-        self.prev_positions = deque(maxlen=5)   # Store last 5 positions (shorter)
-        self.swipe_threshold = 60   # Minimum distance for swipe (reduced further)
-        self.time_threshold = 1.0   # Maximum time for swipe (increased)
-        self.cooldown_time = 1.5    # Cooldown between gestures
+        self.prev_positions = deque(maxlen=7)
+        self.swipe_threshold = 80
+        self.time_threshold = 1.2
+        self.cooldown_time = 1.5
         
-        # Add position filtering to handle erratic detections
+        # Position filtering
         self.last_stable_pos = None
-        self.position_tolerance = 200  # Max jump allowed between frames
+        self.position_tolerance = 200
+        
+        # Fist detection parameters
+        self.fist_hold_time = 2.0
+        self.fist_start_time = None
+        self.is_fist_detected = False
+        
+        # Finger landmark indices
+        self.FINGER_TIPS = [4, 8, 12, 16, 20]
+        self.FINGER_PIPS = [3, 6, 10, 14, 18]
+        
+        # Gesture timing
         self.last_gesture_time = 0
         
-        # Gesture state tracking
-        self.gesture_start_time = None
-        self.gesture_start_pos = None
-        
-        # Disable pyautogui failsafe for smoother operation
         pyautogui.FAILSAFE = False
         
     def detect_swipe(self, landmarks):
-        """Detect left/right swipe gestures using index finger tip (landmark 8)"""
-        if len(landmarks) < 9:  # Need at least 9 landmarks including index finger tip
+        """Detect left/right swipe gestures using index finger tip"""
+        if len(landmarks) < 9:
             return None
             
-        # Get index finger tip position (landmark 8)
         index_tip = landmarks[8]
-        current_pos = (index_tip[1], index_tip[2])  # (x, y) coordinates
+        current_pos = (index_tip[1], index_tip[2])
         current_time = time.time()
         
         # Filter out erratic position jumps
@@ -44,50 +49,90 @@ class GestureController:
                 return None
         
         self.last_stable_pos = current_pos
-        
-        # Add current position with timestamp
         self.prev_positions.append((current_pos, current_time))
         
-        # Need at least 3 positions to detect movement
         if len(self.prev_positions) < 3:
             return None
             
-        # Check if enough time has passed since last gesture
         if current_time - self.last_gesture_time < self.cooldown_time:
             return None
             
-        # Get start and end positions within time threshold
         start_pos, start_time = self.prev_positions[0]
         end_pos, end_time = self.prev_positions[-1]
         
-        # Check if gesture is within time threshold
         if end_time - start_time > self.time_threshold:
             return None
             
-        # Calculate horizontal movement
+        # Calculate movement
         horizontal_movement = end_pos[0] - start_pos[0]
         vertical_movement = abs(end_pos[1] - start_pos[1])
         
         # Check if horizontal movement is significant and vertical is minimal
-        if abs(horizontal_movement) > self.swipe_threshold and vertical_movement < 100:
+        if abs(horizontal_movement) > self.swipe_threshold and vertical_movement < 60:
             self.last_gesture_time = current_time
+            self.prev_positions.clear()
             
             if horizontal_movement > 0:
-                return "RIGHT_SWIPE"
-            else:
                 return "LEFT_SWIPE"
-                
+            else:
+                return "RIGHT_SWIPE"
+
         return None
     
+    def detect_fist(self, landmarks):
+        """Detect closed fist gesture"""
+        if len(landmarks) < 21:
+            return False
+        
+        fingers_closed = 0
+        
+        # Check each finger (skip thumb)
+        for i in range(1, 5):
+            tip_idx = self.FINGER_TIPS[i]
+            pip_idx = self.FINGER_PIPS[i]
+            
+            tip_y = landmarks[tip_idx][2]
+            pip_y = landmarks[pip_idx][2]
+            
+            if tip_y > pip_y:
+                fingers_closed += 1
+        
+        return fingers_closed >= 3
+    
+    def check_fist_hold(self, is_fist, current_time):
+        """Check if fist has been held long enough"""
+        if is_fist:
+            if self.fist_start_time is None:
+                self.fist_start_time = current_time
+                self.is_fist_detected = True
+            elif current_time - self.fist_start_time >= self.fist_hold_time:
+                if current_time - self.last_gesture_time >= self.cooldown_time:
+                    self.fist_start_time = None
+                    self.last_gesture_time = current_time
+                    return True
+        else:
+            self.fist_start_time = None
+            self.is_fist_detected = False
+        
+        return False
+    
     def execute_gesture(self, gesture):
-        """Execute the corresponding action for the detected gesture"""
+        """Execute the corresponding action for detected gesture"""
         if gesture == "LEFT_SWIPE":
-            print("← Left Swipe Detected - Previous Slide")
-            pyautogui.press('left')  # Send left arrow key
+            print("← Previous Slide")
+            time.sleep(0.1)
+            pyautogui.press('left')
+            time.sleep(0.1)
             
         elif gesture == "RIGHT_SWIPE":
-            print("→ Right Swipe Detected - Next Slide")
-            pyautogui.press('right')  # Send right arrow key
+            print("→ Next Slide")
+            time.sleep(0.1)
+            pyautogui.press('right')
+            time.sleep(0.1)
+            
+        elif gesture == "FIST_MINIMIZE":
+            print("Minimize (Win+D)")
+            pyautogui.hotkey('win', 'd')
     
     def run(self):
         """Main loop for gesture control"""
@@ -96,57 +141,72 @@ class GestureController:
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         cap.set(cv2.CAP_PROP_FPS, 30)
         
-        print("Gesture Control Started!")
-        print("Controls:")
-        print("  - Swipe LEFT with index finger → Previous slide")
-        print("  - Swipe RIGHT with index finger → Next slide")
-        print("  - Press 'q' to quit")
-        print("  - Ensure PowerPoint is in slideshow mode (F5)")
-        print("Tips: Make slow, deliberate horizontal swipes for best accuracy")
-        print("-" * 60)
+        print("=" * 60)
+        print("Hand Gesture Controlled PowerPoint".center(60))
+        print("=" * 60)
+        print("\nControls:")
+        print("  Swipe LEFT  → Previous Slide")
+        print("  Swipe RIGHT → Next Slide")
+        print("  Hold FIST   → Minimize (Win+D)")
+        print("  • Press 'q' to quit")
+        print("=" * 60 + "\n")
         
         while True:
             success, frame = cap.read()
             if not success:
                 continue
                 
-            # Flip frame horizontally for mirror effect
             frame = cv2.flip(frame, 1)
-            
-            # Detect hands
             frame = self.detector.findHands(frame)
             landmarks = self.detector.findPosition(frame, draw=False)
             
-            # Detect gestures if hand is found
             gesture = None
+            fist_progress = 0
+            
             if landmarks:
-                gesture = self.detect_swipe(landmarks)
+                # Check for fist gesture
+                is_fist = self.detect_fist(landmarks)
+                if self.check_fist_hold(is_fist, time.time()):
+                    gesture = "FIST_MINIMIZE"
                 
-                # Draw index finger tip for visual feedback
-                if len(landmarks) > 8:
-                    cv2.circle(frame, (landmarks[8][1], landmarks[8][2]), 10, (0, 255, 0), cv2.FILLED)
+                # Calculate fist hold progress
+                if self.fist_start_time is not None:
+                    fist_progress = min(1.0, (time.time() - self.fist_start_time) / self.fist_hold_time)
+                
+                # Check for swipe if not making a fist
+                if not is_fist and gesture is None:
+                    gesture = self.detect_swipe(landmarks)
+                    
+                    if len(landmarks) > 8:
+                        # Draw index finger tip
+                        finger_pos = (landmarks[8][1], landmarks[8][2])
+                        cv2.circle(frame, finger_pos, 10, (0, 255, 0), cv2.FILLED)
+                
+                # Draw fist hold progress bar
+                if is_fist:
+                    h, w, _ = frame.shape
+                    bar_width = int(200 * fist_progress)
+                    cv2.rectangle(frame, (w//2 - 100, 100), (w//2 - 100 + bar_width, 120), (0, 255, 255), -1)
+                    cv2.rectangle(frame, (w//2 - 100, 100), (w//2 + 100, 120), (255, 255, 255), 2)
+                    cv2.putText(frame, "Hold Fist...", (w//2 - 60, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
                     
             # Execute gesture if detected
             if gesture:
                 self.execute_gesture(gesture)
                 
-            # Display gesture status and instructions
+            # Display status
             gesture_status = f"Status: {gesture if gesture else 'Ready'}"
             cv2.putText(frame, gesture_status, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            
-            cv2.putText(frame, "Swipe LEFT/RIGHT with index finger", (10, 60), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-            cv2.putText(frame, "Press 'q' to quit", (10, 80), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            cv2.putText(frame, "Press 'q' to quit", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             
             cv2.imshow("Gesture Control", frame)
             
-            # Quit on 'q' press
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
                 
         cap.release()
         cv2.destroyAllWindows()
+        print("\nGesture Control Stopped. Goodbye!")
 
 
 if __name__ == "__main__":
